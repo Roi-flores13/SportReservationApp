@@ -1,6 +1,10 @@
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { app } from "../dist/app.js";
+import { User } from "../dist/models/user.model.js";
+import jwt from "jsonwebtoken";
+
+process.env.JWT_SECRET = "verification_secret_with_at_least_32_characters";
 
 const mongo = await MongoMemoryServer.create();
 await mongoose.connect(mongo.getUri("sportbook-evidence"));
@@ -9,10 +13,11 @@ await new Promise((resolve) => server.once("listening", resolve));
 const address = server.address();
 const baseUrl = `http://127.0.0.1:${address.port}`;
 
+let adminToken;
 async function request(label, path, options = {}) {
   const response = await fetch(`${baseUrl}${path}`, {
     ...options,
-    headers: { "content-type": "application/json", ...(options.headers ?? {}) },
+    headers: { "content-type": "application/json", authorization: `Bearer ${adminToken}` },
   });
   const text = await response.text();
   const body = text ? JSON.parse(text) : null;
@@ -22,6 +27,12 @@ async function request(label, path, options = {}) {
 }
 
 try {
+  const admin = await User.create({
+    name: "Admin de prueba", email: "admin@sportbook.test", password: "unused", role: "ADMIN",
+  });
+  adminToken = jwt.sign({ userId: String(admin._id) }, process.env.JWT_SECRET);
+  const start = new Date(Date.now() + 86_400_000);
+  const end = new Date(start.getTime() + 3_600_000);
   const installation = await request("FEATURE 1 - CREAR INSTALACION", "/api/installations", {
     method: "POST",
     body: JSON.stringify({
@@ -39,8 +50,8 @@ try {
     method: "POST",
     body: JSON.stringify({
       courtId: court._id,
-      startTime: "2026-10-20T18:00:00.000Z",
-      endTime: "2026-10-20T19:00:00.000Z",
+      startTime: start.toISOString(),
+      endTime: end.toISOString(),
     }),
   });
   await request("VERIFICAR PERSISTENCIA Y RELACIONES", `/api/time-slots?courtId=${court._id}&status=AVAILABLE`);
