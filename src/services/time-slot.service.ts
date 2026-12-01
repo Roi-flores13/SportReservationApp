@@ -65,7 +65,9 @@ export const timeSlotService = {
     if (end.getTime() - start.getTime() !== 60 * 60 * 1000) {
       throw new AppError(400, "El horario debe durar exactamente una hora");
     }
-    return timeSlotRepository.updateById(id, data);
+    const updated = await timeSlotRepository.updateUnreserved(id, current, data);
+    if (!updated) throw new AppError(409, "El horario cambio durante la operacion");
+    return updated;
   },
   async remove(id: string) {
     requireObjectId(id);
@@ -73,6 +75,9 @@ export const timeSlotService = {
       throw new AppError(409, "No se puede eliminar un horario que tiene historial de reservaciones");
     }
     const item = await timeSlotRepository.deleteById(id);
+    if (!item && await timeSlotRepository.findById(id)) {
+      throw new AppError(409, "El horario se encuentra reservado");
+    }
     if (!item) throw new AppError(404, "Horario no encontrado");
   },
 };

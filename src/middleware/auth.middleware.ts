@@ -1,6 +1,8 @@
 import { NextFunction, Request, Response } from "express";
 import jwt from "jsonwebtoken";
 import { AppError } from "../errors/app-error";
+import { isValidObjectId } from "mongoose";
+import { userRepository } from "../repositories/user.repository";
 
 export interface AuthPayload {
   userId: string;
@@ -25,7 +27,7 @@ export function getJwtSecret(): string {
   return secret;
 }
 
-export function authenticate(req: Request, _res: Response, next: NextFunction): void {
+export async function authenticate(req: Request, _res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     next(new AppError(401, "Token de autenticacion requerido"));
@@ -33,12 +35,21 @@ export function authenticate(req: Request, _res: Response, next: NextFunction): 
   }
 
   const token = authHeader.slice(7);
+  let decoded: AuthPayload;
   try {
-    const decoded = jwt.verify(token, getJwtSecret()) as AuthPayload;
-    req.user = decoded;
-    next();
+    decoded = jwt.verify(token, getJwtSecret()) as AuthPayload;
+    if (typeof decoded.userId !== "string" || !isValidObjectId(decoded.userId)) throw new Error();
   } catch {
     next(new AppError(401, "Token invalido o expirado"));
+    return;
+  }
+  try {
+    const user = await userRepository.findById(decoded.userId);
+    if (!user?.active) throw new AppError(401, "Cuenta inactiva o inexistente");
+    req.user = { userId: String(user._id), role: user.role, name: user.name, email: user.email };
+    next();
+  } catch (error) {
+    next(error);
   }
 }
 

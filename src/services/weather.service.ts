@@ -40,31 +40,32 @@ export const weatherService = {
     );
     url.searchParams.set("timezone", "auto");
 
-    let response: Response;
+    const signal = AbortSignal.timeout(3000);
+    let current: OpenMeteoResponse["current"];
     try {
-      response = await fetch(url.toString());
+      const response = await fetch(url.toString(), { signal });
+      if (!response.ok) throw new Error();
+      const data = (await response.json()) as OpenMeteoResponse | null;
+      current = data?.current;
     } catch {
-      throw new AppError(502, "No se pudo conectar con el servicio de clima Open-Meteo");
+      if (signal.aborted) throw new AppError(504, "El proveedor de clima tardo demasiado");
+      throw new AppError(502, "Respuesta invalida o proveedor de clima no disponible");
     }
-
-    if (!response.ok) {
-      throw new AppError(502, "Respuesta invalida del proveedor de clima Open-Meteo");
-    }
-
-    const data = (await response.json()) as OpenMeteoResponse;
-    if (!data.current) {
+    if (!current || typeof current.time !== "string" || !Number.isFinite(Date.parse(current.time)) ||
+        ![current.temperature_2m, current.relative_humidity_2m, current.wind_speed_10m].every(Number.isFinite) ||
+        !Number.isInteger(current.weather_code)) {
       throw new AppError(502, "Datos de clima no disponibles para estas coordenadas");
     }
 
-    const code = data.current.weather_code;
+    const code = current.weather_code;
     return {
       provider: "Open-Meteo",
-      temperatureC: data.current.temperature_2m,
-      humidityPercent: data.current.relative_humidity_2m,
-      windSpeedKmh: data.current.wind_speed_10m,
+      temperatureC: current.temperature_2m,
+      humidityPercent: current.relative_humidity_2m,
+      windSpeedKmh: current.wind_speed_10m,
       weatherCode: code,
       condition: WEATHER_DESCRIPTIONS[code] ?? "Condicion variable",
-      observedAt: data.current.time,
+      observedAt: current.time,
     };
   },
 };

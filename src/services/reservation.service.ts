@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import { AppError } from "../errors/app-error";
 import { AuthPayload } from "../middleware/auth.middleware";
 import { courtRepository } from "../repositories/court.repository";
@@ -11,51 +12,47 @@ export const reservationService = {
     const timeSlotId = requireText(body.timeSlotId, "timeSlotId");
     requireObjectId(timeSlotId, "timeSlotId");
 
-    const slot = await timeSlotRepository.findById(timeSlotId);
-    if (!slot) {
-      throw new AppError(404, "Horario no encontrado");
-    }
+    return mongoose.connection.transaction(async (session) => {
+      const slot = await timeSlotRepository.findById(timeSlotId, session);
+      if (!slot) {
+        throw new AppError(404, "Horario no encontrado");
+      }
 
-    if (slot.status !== "AVAILABLE") {
-      throw new AppError(409, "El horario no esta disponible para reservar");
-    }
+      if (slot.status !== "AVAILABLE") {
+        throw new AppError(409, "El horario no esta disponible para reservar");
+      }
 
-    if (new Date(slot.startTime).getTime() <= Date.now()) {
-      throw new AppError(409, "No se puede reservar un horario que ya paso");
-    }
+      if (new Date(slot.startTime).getTime() <= Date.now()) {
+        throw new AppError(409, "No se puede reservar un horario que ya paso");
+      }
 
-    // Verificar que la cancha y la sede estén activas
-    const courtIdObj = slot.courtId as unknown as { _id?: unknown };
-    const courtIdStr = String(courtIdObj._id ?? slot.courtId);
-    const court = await courtRepository.findById(courtIdStr);
-    if (!court || !court.active) {
-      throw new AppError(400, "La cancha asociada no esta activa");
-    }
+      // Verificar que la cancha y la sede estén activas
+      const courtIdObj = slot.courtId as unknown as { _id?: unknown };
+      const courtIdStr = String(courtIdObj._id ?? slot.courtId);
+      const court = await courtRepository.findById(courtIdStr);
+      if (!court || !court.active) {
+        throw new AppError(400, "La cancha asociada no esta activa");
+      }
 
-    const instIdObj = court.installationId as unknown as { _id?: unknown };
-    const instIdStr = String(instIdObj._id ?? court.installationId);
-    const installation = await installationRepository.findById(instIdStr);
-    if (!installation || !installation.active) {
-      throw new AppError(400, "La instalacion asociada no esta activa");
-    }
+      const instIdObj = court.installationId as unknown as { _id?: unknown };
+      const instIdStr = String(instIdObj._id ?? court.installationId);
+      const installation = await installationRepository.findById(instIdStr);
+      if (!installation || !installation.active) {
+        throw new AppError(400, "La instalacion asociada no esta activa");
+      }
 
-    // Operación atómica sobre el horario para prevenir doble reservación concurrente
-    const claimedSlot = await timeSlotRepository.claimAvailableSlot(timeSlotId);
-    if (!claimedSlot) {
-      throw new AppError(409, "El horario ya fue reservado o bloqueado");
-    }
+      // Operación atómica sobre el horario para prevenir doble reservación concurrente
+      const claimedSlot = await timeSlotRepository.claimAvailableSlot(timeSlotId, session);
+      if (!claimedSlot) {
+        throw new AppError(409, "El horario ya fue reservado o bloqueado");
+      }
 
-    try {
-      return await reservationRepository.create({
+      return reservationRepository.create({
         userId: user.userId,
         timeSlotId,
         status: "CONFIRMED",
-      });
-    } catch (error) {
-      // Revertir estado del horario si falla la creación del documento
-      await timeSlotRepository.updateById(timeSlotId, { status: "AVAILABLE" });
-      throw error;
-    }
+      }, session);
+    });
   },
 
   async list(user: AuthPayload, status?: string) {
@@ -89,31 +86,35 @@ export const reservationService = {
 
   async cancel(id: string, user: AuthPayload) {
     requireObjectId(id);
-    const reservation = await reservationRepository.findById(id);
-    if (!reservation) {
-      throw new AppError(404, "Reservacion no encontrada");
-    }
+    return mongoose.connection.transaction(async (session) => {
+      const reservation = await reservationRepository.findById(id, session);
+      if (!reservation) {
+        throw new AppError(404, "Reservacion no encontrada");
+      }
 
-    const ownerObj = reservation.userId as unknown as { _id?: unknown };
-    const ownerId = String(ownerObj._id ?? reservation.userId);
-    if (user.role !== "ADMIN" && ownerId !== user.userId) {
-      throw new AppError(403, "No tienes permiso para cancelar esta reservacion");
-    }
+      const ownerObj = reservation.userId as unknown as { _id?: unknown };
+      const ownerId = String(ownerObj._id ?? reservation.userId);
+      if (user.role !== "ADMIN" && ownerId !== user.userId) {
+        throw new AppError(403, "No tienes permiso para cancelar esta reservacion");
+      }
 
-    if (reservation.status === "CANCELLED") {
-      throw new AppError(409, "La reservacion ya se encuentra cancelada");
-    }
+      if (reservation.status === "CANCELLED") {
+        throw new AppError(409, "La reservacion ya se encuentra cancelada");
+      }
 
-    const slotObj = reservation.timeSlotId as unknown as { _id?: unknown };
-    const slotId = String(slotObj._id ?? reservation.timeSlotId);
+      const slotObj = reservation.timeSlotId as unknown as { _id?: unknown };
+      const slotId = String(slotObj._id ?? reservation.timeSlotId);
 
-    // Liberar el horario de vuelta a AVAILABLE
-    await timeSlotRepository.updateById(slotId, { status: "AVAILABLE" });
+      // Liberar el horario de vuelta a AVAILABLE
+      const released = await timeSlotRepository.releaseReservedSlot(slotId, session);
+      if (released.modifiedCount !== 1) {
+        throw new AppError(409, "No se pudo liberar el horario reservado");
+      }
 
-    // Marcar como CANCELLED conservando el registro en el historial
-    return reservationRepository.updateById(id, {
-      status: "CANCELLED",
-      cancelledAt: new Date(),
+      // Marcar como CANCELLED conservando el registro en el historial
+      const cancelled = await reservationRepository.cancelConfirmed(id, session);
+      if (!cancelled) throw new AppError(409, "La reservacion ya no esta confirmada");
+      return cancelled;
     });
   },
 };

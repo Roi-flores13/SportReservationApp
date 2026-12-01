@@ -36,7 +36,7 @@ Los datos se conservan en el volumen `mongo_data`. `docker compose down -v` tamb
 
 ## Ejecución local
 
-1. Instala Node.js 20 y MongoDB.
+1. Instala Node.js 20 y configura MongoDB como replica set `rs0`. Si ejecutas MongoDB localmente, inicia `mongod` con `--replSet rs0` y ejecuta `rs.initiate()` una sola vez en `mongosh`.
 2. Copia `.env.example` como `.env` y configura `MONGODB_URI` y `JWT_SECRET`.
 3. Ejecuta:
 
@@ -59,6 +59,18 @@ npm start
 - Cancelación lógica: la reservación se conserva como `CANCELLED` y el horario vuelve a `AVAILABLE`.
 - Rechazo de creación o reservación de horarios pasados.
 - Interfaz web para demostrar los flujos principales.
+
+## Pruebas de reservaciones con Jest
+
+Ejecuta `npm test`. El comando compila TypeScript, inicia la API y usa un replica set temporal de MongoDB. La primera ejecución puede descargar el binario de MongoDB.
+
+| Tipo | Caso | Resultado esperado |
+|---|---|---|
+| Happy Path | Reservar un horario disponible | HTTP 201 y reserva confirmada |
+| Error | Consultar o cancelar una reserva ajena | HTTP 403 |
+| Edge Case | Dos clientes reservan al mismo tiempo | Una reserva confirmada y un HTTP 409 |
+| Edge Case | Cancelar y volver a reservar | Historial cancelado y nueva reserva confirmada |
+| Edge Case | Fallo durante la cancelación | HTTP 500 y ambos estados se conservan |
 
 ## Roles
 
@@ -107,7 +119,6 @@ Las altas responden `201 Created`; las consultas y actualizaciones exitosas, `20
 - Un horario admite como máximo una reservación `CONFIRMED`.
 - Una reservación cancelada se conserva como historial y deja libre el horario.
 - Las operaciones administrativas requieren un JWT con rol `ADMIN`.
-- No se publican contraseñas, tokens ni secretos en el repositorio.
 
 ## Verificación
 
